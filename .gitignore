@@ -1,0 +1,38 @@
+# Python virtual environment
+venv/
+
+# OS generated files
+*.log
+*.db3
+
+# Image/video artifacts
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.mp4
+*.avi
+
+# Cache files
+__pycache__/
+*.pyc
+*.pyw
+.pytest_cache/
+
+# Environment variables (never commit real keys)
+.env
+
+# OpenRouter specific
+.openrouter*
+
+# Dashboard screenshots
+*.png.screenshot
+
+# AI log (contains sensitive prompts - keep out of repo unless needed)
+AI_LOG.md
+
+# Discussion files
+DISCUSSION.ms
+
+# Temporary files
+tmp/
