@@ -1,0 +1,9 @@
+# IT Helpdesk AI Assistant - Dependencies
+streamlit>=1.30.0
+openai>=1.30.0
+chromadb>=1.0.0
+sqlite3  # Built-in, no install needed
+python-dotenv>=1.0.0  # For environment variables
+
+# For embedding (if not using Chroma default)
+# sentence-transformers>=2.2.0
