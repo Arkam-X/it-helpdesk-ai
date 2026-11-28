@@ -10,6 +10,11 @@ Features:
 Tech: Streamlit for rapid UI development
 """
 
+import sys
+import os
+# Add src directory to path so api.main can be imported regardless of working directory
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
 import streamlit as st
 import sqlite3
 import hashlib
@@ -18,7 +23,7 @@ import json
 from datetime import datetime
 
 # Import our assistant modules
-from src.api.main import init_db, get_user, verify_password, chat, get_user_tickets, get_all_tickets, add_conversation
+from api.main import init_db, get_user, verify_password, chat, get_user_tickets, get_all_tickets, add_conversation, get_conversation_history
 
 # Page config
 st.set_page_config(
@@ -60,7 +65,6 @@ def authenticate(uid: str, password: str) -> bool:
         st.session_state.user_name = get_user(uid)["name"]
         st.session_state.page = "dashboard"
         # Load conversation history
-        from src.api.main import get_conversation_history
         st.session_state.messages = get_conversation_history(uid)
         return True
     else:
@@ -201,6 +205,8 @@ def user_dashboard():
         send_button = st.button("Send", use_container_width=True)
     
     # --- Process Send ---
+    result = None  # Initialize result
+    
     if send_button and user_input:
         # Process the message through the assistant
         with st.spinner("Assistant is thinking..."):
@@ -210,15 +216,15 @@ def user_dashboard():
         st.session_state.messages.append({"role": "user", "content": user_input})
         
         # Display the assistant response
-        if result["response"]:
+        if result.get("response"):
             st.session_state.messages.append({"role": "assistant", "content": result["response"]})
         
         # Refresh to show new messages
         st.rerun()
     
     # --- Ticket Creation Flow ---
-    # If ticket was just created, show confirmation
-    if result.get("ticket_created") and "ticket_id" in str(result):
+    # If ticket was just created, show confirmation (only if result was set)
+    if result is not None and result.get("ticket_created") and "ticket_id" in str(result):
         st.success(f"✅ Ticket created: {result['ticket_id']}. A helpdesk agent will assist you shortly.")
         # Add a small delay then rerun to clear the flow
         if st.button("OK"):
