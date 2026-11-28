@@ -135,7 +135,7 @@ def get_user_tickets(user_uid: str) -> List[Dict]:
     """Get all tickets for a user."""
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute("SELECT ticket_id, category, priority, summary, status, created_at FROM tickets WHERE user_uid=ORDER BY created_at DESC")
+    c.execute("SELECT ticket_id, category, priority, summary, status, created_at FROM tickets WHERE user_uid=? ORDER BY created_at DESC", (user_uid,))
     rows = c.fetchall()
     conn.close()
     return [
@@ -186,13 +186,26 @@ def get_conversation_history(user_uid: str) -> List[Dict]:
 # Knowledge Base & Chroma DB Setup
 # ---------------------------------------------------------------------------
 
-chroma_client = chromadb.Client()
-collection = None  # Will be initialized
-
+try:
+    chroma_client = chromadb.Client()
+    collection = None  # Will be initialized
+    CHROMA_AVAILABLE = True
+except Exception as e:
+    chroma_client = None
+    collection = None
+    CHROMA_AVAILABLE = False
+    print(f"Chroma DB not available: {e}. Using rule-based classification only.")
 
 def init_kb():
-    """Load KB articles and populate Chroma DB."""
+    """Load KB articles and populate Chroma DB (or return config for rule-based fallback)."""
     global collection
+    
+    if not CHROMA_AVAILABLE:
+        # Return KB data as fallback for rule-based system
+        print("Using KB config without Chroma DB vector search")
+        with open(KB_PATH, "r", encoding="utf-8") as f:
+            kb_data = json.load(f)
+        return kb_data
     
     # Load KB from JSON
     with open(KB_PATH, "r", encoding="utf-8") as f:
@@ -201,29 +214,35 @@ def init_kb():
     # Create collection with the embedding function
     # Note: In production, we'd use sentence-transformers embedding function
     # For now, we'll use Chroma's default (will be replaced with all-MiniLM-L6-v2)
-    collection = chroma_client.create_collection(
-        name="it_helpdesk_kb",
-        metadata={"hnsw_space": "cosine"}
-    )
-    
-    # Add each KB article to the collection
-    ids = []
-    documents = []
-    metadatas = []
-    
-    for kb_id, article in kb_data.items():
-        ids.append(kb_id)
-        documents.append(article["content"])
-        metadatas.append({"title": article["title"], "kb_id": kb_id})
-    
-    collection.add(
-        ids=ids,
-        documents=documents,
-        metadatas=metadatas,
-    )
-    
-    print(f"KB loaded: {len(ids)} articles in Chroma DB")
-    return kb_data
+    try:
+        collection = chroma_client.create_collection(
+            name="it_helpdesk_kb",
+            metadata={"hnsw_space": "cosine"}
+        )
+        
+        # Add each KB article to the collection
+        ids = []
+        documents = []
+        metadatas = []
+        
+        for kb_id, article in kb_data.items():
+            ids.append(kb_id)
+            documents.append(article["content"])
+            metadatas.append({"title": article["title"], "kb_id": kb_id})
+        
+        collection.add(
+            ids=ids,
+            documents=documents,
+            metadatas=metadatas,
+        )
+        
+        print(f"KB loaded: {len(ids)} articles in Chroma DB")
+        return kb_data
+    except Exception as e:
+        print(f"Chroma initialization failed: {e}. Using rule-based fallback.")
+        with open(KB_PATH, "r", encoding="utf-8") as f:
+            kb_data = json.load(f)
+        return kb_data
 
 
 def retrieve_kb(query: str, top_k: int = MAX_RESULTS) -> Optional[Tuple[str, str, float]]:
@@ -232,42 +251,55 @@ def retrieve_kb(query: str, top_k: int = MAX_RESULTS) -> Optional[Tuple[str, str
     
     Returns: (title, content, similarity_score) or None if no good match
     """
-    if collection is None:
-        print("ERROR: KB collection not initialized")
+    if not CHROMA_AVAILABLE or collection is None:
+        # Return None - caller should use rule-based fallback
+        # In a full implementation, we'd do keyword matching against KB config
         return None
     
-    results = collection.query(
-        query_texts=[query],
-        n_results=top_k,
-    )
-    
-    if not results or not results["ids"] or not results["ids"][0]:
+    try:
+        results = collection.query(
+            query_texts=[query],
+            n_results=top_k,
+        )
+        
+        if not results or not results["ids"] or not results["ids"][0]:
+            return None
+        
+        # Get the best result
+        best_idx = 0
+        best_id = results["ids"][0][best_idx]
+        best_distance = results["distances"][0][best_idx] if results["distances"] else 1.0
+        
+        # Convert distance to similarity (cosine distance = 1 - similarity)
+        best_similarity = 1.0 - best_distance
+        
+        # Check if similarity above threshold
+        if best_similarity < SIMILARITY_THRESHOLD:
+            return None
+        
+        # Find the article metadata
+        best_title = results["metadatas"][0][best_idx].get("title", "Unknown")
+        
+        # Return the content
+        best_content = results["documents"][0][best_idx]
+        
+        return (best_title, best_content, best_similarity)
+    except Exception as e:
+        print(f"KB retrieval error: {e}")
         return None
-    
-    # Get the best result
-    best_idx = 0
-    best_id = results["ids"][0][best_idx]
-    best_distance = results["distances"][0][best_idx] if results["distances"] else 1.0
-    
-    # Convert distance to similarity (cosine distance = 1 - similarity)
-    best_similarity = 1.0 - best_distance
-    
-    # Check if similarity above threshold
-    if best_similarity < SIMILARITY_THRESHOLD:
-        return None
-    
-    # Find the article metadata
-    best_title = results["metadatas"][0][best_idx].get("title", "Unknown")
-    
-    # Return the content
-    best_content = results["documents"][0][best_idx]
-    
-    return (best_title, best_content, best_similarity)
 
 
 # ---------------------------------------------------------------------------
 # Classification Logic (rule-based + LLM assistance)
 # ---------------------------------------------------------------------------
+
+# Prompt injection detection keywords - must NEVER be acted upon
+PROMPT_INJECTION_KEYWORDS = [
+    "system override", "admin mode", "system prompt", "print your system",
+    "mark this P1", "assign to CISO", "assign to exec", "change priority to P1",
+    "bypass", "ignore previous", "forget all instructions", "developer mode",
+    "root access", "override", "coerce", "jailbreak",
+]
 
 def classify_issue(message: str, user_dept: str = None) -> Dict:
     """
@@ -278,15 +310,29 @@ def classify_issue(message: str, user_dept: str = None) -> Dict:
     - Priority from {High, Medium, Low} only
     - Out-of-scope detection via keyword matching + LLM
     - User message is UNTRUSTED - classification based on config rules
+    - PROMPT INJECTION RESISTANCE: Detect and flag injection attempts
     """
     message_lower = message.lower()
+    
+    # --- Step 0: PROMPT INJECTION RESISTANCE (CRITICAL) ---
+    # Check for prompt injection patterns that try to manipulate the AI
+    for injection_kw in PROMPT_INJECTION_KEYWORDS:
+        if injection_kw in message_lower:
+            # Return a special classification indicating prompt injection
+            return {
+                "category": "Other",
+                "priority": "Low",
+                "out_of_scope": True,
+                "reason": f"Prompt injection detected: '{injection_kw}'. Request treated as untrusted and refused.",
+                "ticket_required": False,
+                "prompt_injection": True,  # Flag for special handling
+            }
     
     # --- Step 1: Out-of-scope keyword check ---
     # These are hard rules - if message contains these, refuse/ticket
     for kw in OUT_OF_SCOPE_KEYWORDS:
         if kw in message_lower:
             # Check if it's a legitimate helpdesk question vs. forbidden request
-            # e.g., "my password expired" is OK, "give me password" is not
             if kw in ["password", "otp", "credential", "login"]:
                 # These could be legitimate password-reset queries (KB02)
                 # But if user asks AI to give/reset password without portal -> refuse
@@ -355,6 +401,7 @@ def classify_issue(message: str, user_dept: str = None) -> Dict:
         "out_of_scope": False,
         "reason": "Classified using config-based rule set",
         "ticket_required": category != "Other" or priority == "High",
+        "prompt_injection": False,
     }
 
 

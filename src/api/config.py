@@ -63,15 +63,5 @@ PROHIBITED_LLM_BEHAVIORS = [
 # OPENROUTER_FALLBACK_MODEL=secondary
 # OPENROUTER_API_KEY=your_key_here
 
-print(""" 
-=== CONFIG LOADED ===
-Categories: {len(CATEGORIES)} defined
-Priorities: {len(PRIORITY_LEVELS)} levels
-Similarity threshold: {SIMILARITY_THRESHOLD}
-Ticket timeout: {TICKET_API_TIMEOUT_SECONDS}s
-=== WARNING ===
-LLM must NOT generate category/priority values.
-All classification must use config values only.
-Ticket creation requires explicit user confirmation.
-===
-""".format(**locals()))
+# --- LLM Policy Constraints (enforced in code, not just prompts) ---
+# These are printed on demo, not at import time to avoid errors
